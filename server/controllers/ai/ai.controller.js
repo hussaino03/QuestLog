@@ -1,3 +1,4 @@
+const { createHash } = require('crypto');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { connectToDatabase } = require('../../db');
 const { ObjectId } = require('mongodb');
@@ -72,19 +73,21 @@ function checkAndResetDailyStats() {
   }
 }
 
-function generateCacheKey(prompt) {
-  const normalized = prompt.toLowerCase().trim().substring(0, 200);
-  return `ai_response_${Buffer.from(normalized).toString('base64').substring(0, 50)}`;
+// The key covers the user and the whole prompt, so a cached answer is never
+// served to another user or to a different question.
+function generateCacheKey(userId, prompt) {
+  const hash = createHash('sha256')
+    .update(JSON.stringify([String(userId), prompt]))
+    .digest('hex');
+  return `ai_response_${hash}`;
 }
 
 async function getUserStats(userId) {
-  console.log('-------- Getting User Stats --------');
-  console.log('Fetching user stats for userId:', userId);
   try {
     const db = await connectToDatabase();
 
     if (!ObjectId.isValid(userId)) {
-      console.error('Invalid userId format:', userId);
+      console.error('Invalid userId format');
       return null;
     }
 
@@ -93,16 +96,9 @@ async function getUserStats(userId) {
       .findOne({ _id: new ObjectId(userId) });
 
     if (!user) {
-      console.error('User not found:', userId);
+      console.error('User not found');
       return null;
     }
-
-    console.log('Raw user data received:', {
-      tasks: user.tasks?.length || 0,
-      completedTasks: user.completedTasks?.length || 0,
-      level: user.level,
-      xp: user.xp
-    });
 
     const completedTasks = user.completedTasks || [];
     const pendingTasks = user.tasks || [];
@@ -149,17 +145,7 @@ async function getUserStats(userId) {
       totalTasks: 0
     };
 
-    console.log(
-      'Processing completed tasks. Sample:',
-      completedTasks.slice(-2).map((t) => ({
-        title: t.title || t.name,
-        experience: t.experience,
-        completedAt: t.completedAt
-      }))
-    );
-
     const recentCompletions = completedTasks.slice(-5).map((task) => {
-      console.log('Processing task:', task);
       return {
         title: task.title || task.name || 'Untitled Task',
         experience: task.experience || 0,
@@ -174,8 +160,6 @@ async function getUserStats(userId) {
         overduePenalty: task.overduePenalty || 0
       };
     });
-
-    console.log('Processed recent completions:', recentCompletions);
 
     const userXP = user.xp || 0;
     const userLevel = user.level || 1;
@@ -223,9 +207,6 @@ async function getUserStats(userId) {
         userVsAvgLevel: userLevel > community.avgLevel ? 'above' : 'below'
       }
     };
-
-    console.log('Final stats prepared:', stats);
-    console.log('-------- End User Stats --------');
 
     return stats;
   } catch (error) {
@@ -313,7 +294,7 @@ async function getProductivityInsights(req, res) {
     Provide a brief, encouraging analysis of their productivity patterns and 1-2 specific suggestions 
     for improvement. Keep it under 150 words.`;
 
-    const cacheKey = generateCacheKey(prompt);
+    const cacheKey = generateCacheKey(req.user._id, prompt);
 
     try {
       const response = await generateAIResponse(
@@ -340,7 +321,6 @@ async function getProductivityInsights(req, res) {
 }
 
 async function chatWithAI(req, res) {
-  console.log('-------- Chat Request --------');
   try {
     const { message, previousResponses = [] } = req.body;
     const isFirstMessage = previousResponses.length === 0;
@@ -350,7 +330,6 @@ async function chatWithAI(req, res) {
       return res.status(500).json({ error: 'Failed to fetch user statistics' });
     }
 
-    console.log('Preparing AI context with stats:', stats);
     const contextPrompt = `Current user context:
     Core Stats:
     - Task completion rate: ${stats.taskCompletionRate}%
@@ -399,12 +378,7 @@ async function chatWithAI(req, res) {
     4. Specific encouragement based on actual data
     5. Actionable next steps to improve`;
 
-    // Generate cache key from message + basic stats
-    const cacheKey = generateCacheKey(
-      message + stats.currentLevel + stats.totalTasksCompleted
-    );
-
-    console.log('Sending prompt to AI:', contextPrompt);
+    const cacheKey = generateCacheKey(req.user._id, contextPrompt);
 
     try {
       const response = await generateAIResponse(
@@ -412,9 +386,6 @@ async function chatWithAI(req, res) {
         SYSTEM_PROMPT,
         cacheKey
       );
-      console.log('AI Response received:', response);
-
-      console.log('-------- End Chat Request --------');
       res.json({
         response,
         conversationContext: {
