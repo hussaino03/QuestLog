@@ -12,8 +12,8 @@ const {
   aiInsightsLimiter
 } = require('../../middleware/ai-rate-limit');
 
-// Add health check endpoint
-router.get('/health', async (req, res) => {
+// Calls the model, so it requires login and counts toward the user's AI limit
+router.get('/health', authenticateToken, aiChatLimiter, async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
       throw new Error('GEMINI_API_KEY is not configured');
